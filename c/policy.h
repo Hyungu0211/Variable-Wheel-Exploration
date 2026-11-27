@@ -4,12 +4,15 @@
 typedef struct {
     int speed, wheel;
     uint64_t stamp, arm, stop;
+    int light; /* LED brightness request 0..100, independent of motion */
 } Command;
 typedef struct {
     int speed, wheel;
     bool armed;
     const char *reason;
     uint64_t stamp;
+    int trim;  /* left/right difference from IMU roll correction, percent */
+    int light; /* LED brightness 0..100 */
 } Output;
 typedef struct {
     bool armed;

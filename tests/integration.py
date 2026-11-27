@@ -12,10 +12,15 @@ from station import Link
 from vision import Publisher, Detection
 from threading import Event, Thread
 import ctypes as C
+import csv
+import tempfile
 
 exe = ROOT / "build" / ("robot.exe" if os.name == "nt" else "robot")
 port = 43779
-proc = subprocess.Popen([str(exe), "--sim", "127.0.0.1", "127.0.0.1", str(port), "180", "450"])
+logdir = Path(tempfile.mkdtemp(prefix="pipebot_log_"))
+env = dict(os.environ, PIPE_LOG_DIR=str(logdir), PIPE_ROLL_GAIN="1.0", PIPE_TRIM_MAX="20")
+proc = subprocess.Popen([str(exe), "--sim", "127.0.0.1", "127.0.0.1", str(port), "180", "450"],
+                        env=env)
 link = Link("127.0.0.1", port)
 pub = Publisher()
 ai_stop = Event()
@@ -58,6 +63,19 @@ try:
     rearm()
     link.send("DRIVE", 60)
     expect(lambda s: s["speed"] == 60, "drive")
+    link.send("LIGHT", 60)
+    expect(lambda s: s["light"] == 60 and s["light_ok"] and s["speed"] == 60,
+           "LED level applied without touching drive")
+    link.send("SIMROLL", 10)
+    expect(lambda s: s["roll_deg"] == 10 and s["trim"] == 10 and s["speed"] == 60,
+           "roll correction trims left/right")
+    link.send("SIMROLL", 1)
+    expect(lambda s: s["trim"] == 0, "roll inside deadband ignored")
+    link.send("SIMROLL", 40)
+    expect(lambda s: s["trim"] == 20, "roll trim limited")
+    link.send("SIMROLL", 0)
+    expect(lambda s: s["trim"] == 0 and s["loop_ms"] > 0 and s["ai_age_ms"] >= 0,
+           "status reports loop period and AI age")
     auto_ai = False
     time.sleep(.10)
     stamp=pub.lib.ipc_clock_ms()
@@ -115,3 +133,13 @@ finally:
     if os.name=="nt": proc.terminate()
     else: proc.send_signal(signal.SIGTERM)
     proc.wait(timeout=5)
+
+with (logdir / "control.csv").open(newline="") as f:
+    control_rows = list(csv.DictReader(f))
+with (logdir / "stops.csv").open(newline="") as f:
+    stop_rows = list(csv.DictReader(f))
+assert len(control_rows) > 100, len(control_rows)
+lags = {r["reason"]: int(r["capture_to_stop_ms"]) for r in stop_rows}
+assert lags.get("CRACK", -1) >= 0 and lags.get("BLOCKAGE", -1) >= 0, stop_rows
+print("PASS measurement logs written", f"(CRACK {lags['CRACK']} ms, BLOCKAGE {lags['BLOCKAGE']} ms)")
+subprocess.run([sys.executable, str(ROOT / "py" / "report.py"), str(logdir)], check=True)

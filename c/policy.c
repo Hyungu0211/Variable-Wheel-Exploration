@@ -5,7 +5,7 @@ static bool fresh(uint64_t now, uint64_t stamp, uint64_t age) {
 }
 Output decide(Policy *p, uint64_t now, const Detection *ai, Sensor s, Command cmd, bool drive_ok,
               bool still, bool physical, int near_mm) {
-    Output out = {0, 0, false, "DISARMED", now};
+    Output out = {.reason = "DISARMED", .stamp = now};
     bool arm_event = cmd.arm != p->arm_seen;
     bool stop_event = cmd.stop != p->stop_seen;
     p->arm_seen = cmd.arm;

@@ -12,12 +12,23 @@ static pthread_mutex_t command_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t actuator_mutex = PTHREAD_MUTEX_INITIALIZER;
 static Sensor sensor;
 static Command command;
-static Output target = {0, 0, false, "BOOT", 0};
+static Output target = {.reason = "BOOT"};
 static Detection reported_ai;
 static bool drive_ok = true, still = false, servo_ok = true;
 static uint64_t settle_until, motor_feedback;
-static int applied_speed, preset, sim_mm = 1000, near_mm = 180, settle_ms = 1800;
+static int applied_speed, applied_trim, preset, sim_mm = 1000, near_mm = 180, settle_ms = 1800;
+static double sim_roll = 0;
+static int applied_light = 0;
+static bool light_ok = false;
+static uint64_t loop_ms; /* last measured control period, guarded by actuator_mutex */
 static bool physical = false;
+/* IMU roll correction: trim = roll_gain * roll (percent per degree) outside the deadband.
+   Default 0 = disabled; the sign and size must be found by driving in the test pipe. */
+static double roll_gain = 0, roll_deadband = 2.0;
+static int trim_max = 20;
+/* Optional CSV logs for the final measurements (PIPE_LOG_DIR). Each file has one writer thread
+   and is written outside every mutex. */
+static FILE *control_log, *stop_log;
 static volatile sig_atomic_t interrupted = 0;
 static pthread_mutex_t run_mutex = PTHREAD_MUTEX_INITIALIZER;
 static bool running = true;
@@ -55,6 +66,7 @@ THREAD_FN(sensors) {
         local.stamp = now_ms();
         pthread_mutex_lock(&sensor_mutex);
         local.mm = sim_mm;
+        local.roll = sim_roll;
         pthread_mutex_unlock(&sensor_mutex);
         local.valid = !physical || devices_sense(&local);
         pthread_mutex_lock(&sensor_mutex);
@@ -66,7 +78,15 @@ THREAD_FN(sensors) {
                       now_ms() - target.stamp < 100 && !target.speed && servo_ok && drive_ok;
         if (change)
             settle_until = UINT64_MAX;
+        int light = target.light, light_now = applied_light;
         pthread_mutex_unlock(&actuator_mutex);
+        if (light != light_now) {
+            bool lit = !physical || devices_light(light);
+            pthread_mutex_lock(&actuator_mutex);
+            applied_light = light;
+            light_ok = lit;
+            pthread_mutex_unlock(&actuator_mutex);
+        }
         if (change) {
             bool ok = !physical || devices_wheel(want);
             pthread_mutex_lock(&actuator_mutex);
@@ -91,12 +111,27 @@ THREAD_FN(motors) {
                      now >= target.stamp && now - target.stamp < 100)
                         ? target.speed
                         : 0;
+        int trim = speed ? target.trim : 0;
+        const char *why = target.reason;
+        Detection ai = reported_ai;
+        int before = applied_speed;
         if (speed)
             still = false;
         pthread_mutex_unlock(&actuator_mutex);
-        bool ok = !physical || devices_drive(speed);
+        bool ok = !physical || devices_drive(speed, trim);
         if (!ok && physical)
-            devices_drive(0);
+            devices_drive(0, 0);
+        uint64_t sent = now_ms();
+        if (stop_log && before && (!ok || !speed)) {
+            /* Moving -> zero command. For CRACK/BLOCKAGE, capture_to_stop_ms is the time from
+               the confirming camera frame to the zero command being written to the motors. */
+            long long lag = ai.captured_ms && sent >= ai.captured_ms
+                                ? (long long)(sent - ai.captured_ms)
+                                : -1;
+            fprintf(stop_log, "%llu,%s,%llu,%d,%llu,%lld\n", (unsigned long long)sent, why,
+                    (unsigned long long)ai.frame, ai.kind, (unsigned long long)ai.captured_ms, lag);
+            fflush(stop_log);
+        }
         bool stopped = ok && speed == 0 && (!physical || devices_still());
         if (!stopped)
             stopped_since = 0;
@@ -106,21 +141,37 @@ THREAD_FN(motors) {
         if (!ok)
             drive_ok = false;
         applied_speed = ok ? speed : 0;
+        applied_trim = ok ? trim : 0;
         motor_feedback = now_ms();
         still = stopped && now - stopped_since >= 200;
         pthread_mutex_unlock(&actuator_mutex);
         sleep_ms(20);
     }
     if (physical)
-        devices_drive(0);
+        devices_drive(0, 0);
     return 0;
+}
+static int roll_trim(const Sensor *s, int speed) {
+    if (!roll_gain || !speed || !s->valid || fabs(s->roll) < roll_deadband)
+        return 0;
+    /* Reversing flips which side has to run faster to turn back. */
+    double t = roll_gain * s->roll * (speed > 0 ? 1 : -1);
+    if (t > trim_max)
+        t = trim_max;
+    if (t < -trim_max)
+        t = -trim_max;
+    return (int)lround(t);
 }
 THREAD_FN(control) {
     (void)unused;
     Detection ai = {0};
     Policy state = {0};
-    uint64_t tick = now_ms();
+    uint64_t tick = now_ms(), previous = 0;
+    unsigned rows = 0;
     while (active()) {
+        uint64_t started = now_ms();
+        uint64_t period = previous ? started - previous : 0;
+        previous = started;
         ipc_snapshot(&ai); /* sem_trywait: retain last sample when busy. */
         pthread_mutex_lock(&sensor_mutex);
         Sensor s = sensor;
@@ -134,14 +185,27 @@ THREAD_FN(control) {
         bool stationary = still;
         pthread_mutex_unlock(&actuator_mutex);
         Output o = decide(&state, now, &ai, s, cmd, ok, stationary, physical, near_mm);
+        o.light = cmd.light;
         pthread_mutex_lock(&actuator_mutex);
         if (now < settle_until && o.armed) {
             o.speed = 0;
             o.reason = "ADJUSTING";
         }
+        o.trim = roll_trim(&s, o.speed);
         target = o;
         reported_ai = ai;
+        loop_ms = period;
         pthread_mutex_unlock(&actuator_mutex);
+        if (control_log) {
+            long long age = ai.captured_ms && now >= ai.captured_ms
+                                ? (long long)(now - ai.captured_ms)
+                                : -1;
+            fprintf(control_log, "%llu,%llu,%s,%d,%d,%llu,%d,%lld,%d,%.2f\n",
+                    (unsigned long long)now, (unsigned long long)period, o.reason, o.speed,
+                    o.trim, (unsigned long long)ai.frame, ai.kind, age, s.mm, s.roll);
+            if (++rows % 50 == 0)
+                fflush(control_log);
+        }
         next_tick(&tick, 20);
     }
     return 0;
@@ -152,14 +216,20 @@ static void status(char *buf, size_t n, long seq) {
     pthread_mutex_unlock(&sensor_mutex);
     pthread_mutex_lock(&actuator_mutex);
     Output t = target;
-    int speed = applied_speed, w = preset;
+    int speed = applied_speed, trim = applied_trim, w = preset, light = applied_light;
+    bool lit = light_ok;
+    uint64_t loop = loop_ms;
     Detection d = reported_ai;
     pthread_mutex_unlock(&actuator_mutex);
+    uint64_t now = now_ms();
+    long long age = d.captured_ms && now >= d.captured_ms ? (long long)(now - d.captured_ms) : -1;
     snprintf(buf, n,
              "{\"seq\":%ld,\"reason\":\"%s\",\"armed\":%d,\"speed\":%d,\"requested_output\":%d,"
-             "\"wheel\":%d,\"mm\":%d,\"tilt_deg\":%.2f,\"sensor_ok\":%d,"
-             "\"defect\":\"%s\",\"confidence\":%.3f,\"frame\":%llu}",
-             seq, t.reason, t.armed, speed, t.speed, w, s.mm, s.tilt, s.valid,
+             "\"trim\":%d,\"wheel\":%d,\"light\":%d,\"light_ok\":%d,\"mm\":%d,"
+             "\"tilt_deg\":%.2f,\"roll_deg\":%.2f,\"sensor_ok\":%d,\"loop_ms\":%llu,"
+             "\"ai_age_ms\":%lld,\"defect\":\"%s\",\"confidence\":%.3f,\"frame\":%llu}",
+             seq, t.reason, t.armed, speed, t.speed, trim, w, light, lit, s.mm, s.tilt, s.roll,
+             s.valid, (unsigned long long)loop, age,
              d.kind == CRACK     ? "crack"
              : d.kind == DEPOSIT ? "deposit"
              : d.kind == FOREIGN ? "foreign"
@@ -189,7 +259,7 @@ THREAD_FN(network) {
 #else
         socklen_t len = sizeof peer;
 #endif
-        char buf[256], reply[320];
+        char buf[256], reply[512];
         int n = (int)recvfrom(udp, buf, sizeof buf - 1, 0, (struct sockaddr *)&peer, &len);
         if (n < 1 || n > 200 || memchr(buf, 0, (size_t)n))
             continue;
@@ -225,10 +295,16 @@ THREAD_FN(network) {
             } else if (!strcmp(op, "WHEEL") && (value == 200 || value == 250)) {
                 command.speed = 0;
                 command.wheel = (int)value;
+            } else if (!strcmp(op, "LIGHT") && value >= 0 && value <= 100) {
+                command.light = (int)value;
             } else if (!strcmp(op, "PING") && !value) {
             } else if (!physical && !strcmp(op, "SIMDIST") && value >= 0) {
                 pthread_mutex_lock(&sensor_mutex);
                 sim_mm = (int)value;
+                pthread_mutex_unlock(&sensor_mutex);
+            } else if (!physical && !strcmp(op, "SIMROLL") && value >= -180 && value <= 180) {
+                pthread_mutex_lock(&sensor_mutex);
+                sim_roll = (double)value;
                 pthread_mutex_unlock(&sensor_mutex);
             } else
                 accept = false;
@@ -283,6 +359,39 @@ int main(int argc, char **argv) {
     if (WSAStartup(MAKEWORD(2, 2), &w))
         return 1;
 #endif
+    const char *gain = getenv("PIPE_ROLL_GAIN"), *band = getenv("PIPE_ROLL_DEADBAND"),
+               *tmax = getenv("PIPE_TRIM_MAX"), *logdir = getenv("PIPE_LOG_DIR");
+    if (gain && *gain) {
+        char *end;
+        roll_gain = strtod(gain, &end);
+        if (*end || !isfinite(roll_gain) || fabs(roll_gain) > 10)
+            goto usage;
+    }
+    if (band && *band) {
+        char *end;
+        roll_deadband = strtod(band, &end);
+        if (*end || !isfinite(roll_deadband) || roll_deadband < 0 || roll_deadband > 45)
+            goto usage;
+    }
+    if (tmax && *tmax) {
+        long v;
+        if (!parse_int(tmax, 0, 50, &v))
+            goto usage;
+        trim_max = (int)v;
+    }
+    if (logdir && *logdir) {
+        char path[512];
+        snprintf(path, sizeof path, "%s/control.csv", logdir);
+        control_log = fopen(path, "w");
+        snprintf(path, sizeof path, "%s/stops.csv", logdir);
+        stop_log = fopen(path, "w");
+        if (!control_log || !stop_log) {
+            fprintf(stderr, "Cannot open logs in %s\n", logdir);
+            return 1;
+        }
+        fprintf(control_log, "t_ms,period_ms,reason,speed,trim,ai_frame,ai_kind,ai_age_ms,mm,roll_deg\n");
+        fprintf(stop_log, "t_ms,reason,ai_frame,ai_kind,ai_captured_ms,capture_to_stop_ms\n");
+    }
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
     if (inet_pton(AF_INET, trusted_ip, &trusted_addr) != 1)
@@ -348,9 +457,14 @@ int main(int argc, char **argv) {
         devices_close();
     ipc_close();
     close_socket(udp);
+    if (control_log)
+        fclose(control_log);
+    if (stop_log)
+        fclose(stop_log);
     return started == 4 ? 0 : 1;
 usage:
     fprintf(stderr, "robot [--sim|--hardware bind_IP station_IP port [stop_mm settle_ms]]\n"
-                    "robot-hw --check-hardware\n");
+                    "robot-hw --check-hardware\n"
+                    "env: PIPE_LOG_DIR, PIPE_ROLL_GAIN, PIPE_ROLL_DEADBAND, PIPE_TRIM_MAX\n");
     return 2;
 }

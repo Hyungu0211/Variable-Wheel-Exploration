@@ -34,11 +34,13 @@ class Publisher:
         self.frame = 0
 
     def send(self, stamp, kind=0, confidence=0.0, bbox=(0, 0, 0, 0), simulated=True):
-        self.frame += 1
-        det = Detection(self.frame, stamp, kind, int(simulated), confidence,
+        # The frame number advances only when the result was actually written, so a busy
+        # semaphore does not create a gap that resets the controller's two-frame check.
+        det = Detection(self.frame + 1, stamp, kind, int(simulated), confidence,
                         (C.c_float * 4)(*bbox), 0)
         for _ in range(3):
             if self.lib.ipc_publish(C.byref(det)) == 0:
+                self.frame += 1
                 return True
             time.sleep(0.002)
         return False
@@ -75,6 +77,60 @@ def camera_devices():
     return cameras
 
 
+def camera_controls(args):
+    """Fixed exposure/white balance so training photos and live frames look the same.
+
+    Defect colours (rust) are judged by colour, so automatic exposure and white balance
+    would make the same defect look different between data collection and inspection.
+    Without these options the camera keeps its automatic settings.
+    """
+    controls = {}
+    if args.exposure_us:
+        controls.update(AeEnable=False, ExposureTime=args.exposure_us,
+                        AnalogueGain=args.gain or 1.0)
+    elif args.gain:
+        raise ValueError("--gain needs --exposure-us")
+    if args.awb_gains:
+        try:
+            red, blue = (float(v) for v in args.awb_gains.split(","))
+        except ValueError:
+            raise ValueError("--awb-gains must be red,blue e.g. 1.8,1.5") from None
+        controls.update(AwbEnable=False, ColourGains=(red, blue))
+    return controls
+
+
+def capture_dataset(args):
+    """Save training photos with the same camera settings used during inspection."""
+    import cv2
+
+    args.out.mkdir(parents=True, exist_ok=True)
+    settings = dict(size=[640, 480], controls={k: list(v) if isinstance(v, tuple) else v
+                                               for k, v in camera_controls(args).items()})
+    (args.out / "camera_settings.json").write_text(json.dumps(settings, indent=1), "utf-8")
+    from picamera2 import Picamera2
+
+    cameras = camera_devices()
+    if not 0 <= args.camera < len(cameras):
+        raise ValueError(f"Camera {args.camera} unavailable. Run with --list-cameras.")
+    cam = Picamera2(args.camera)
+    saved = 0
+    try:
+        cam.configure(cam.create_video_configuration(main={"size": (640, 480), "format": "RGB888"},
+                                                    buffer_count=3, queue=False,
+                                                    controls=camera_controls(args)))
+        cam.start()
+        while args.count <= 0 or saved < args.count:
+            frame = cam.capture_array()  # BGR byte order, as OpenCV expects
+            name = f"{datetime.now():%Y%m%d_%H%M%S_%f}.jpg"
+            if not cv2.imwrite(str(args.out / name), frame):
+                raise OSError("Cannot save capture")
+            saved += 1
+            print("saved", name, flush=True)
+            time.sleep(args.interval)
+    finally:
+        cam.close()
+
+
 def detect_camera(pub, args):
     import cv2
     from picamera2 import Picamera2
@@ -97,7 +153,8 @@ def detect_camera(pub, args):
     start = time.monotonic()
     try:
         cam.configure(cam.create_video_configuration(main={"size": (640, 480), "format": "RGB888"},
-                                                    buffer_count=3, queue=False))
+                                                    buffer_count=3, queue=False,
+                                                    controls=camera_controls(args)))
         cam.start()
         while True:
             # Capture the first fresh frame from this request. Use call-start as
@@ -143,7 +200,7 @@ def detect_camera(pub, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=["sim", "camera"], default="sim")
+    parser.add_argument("--mode", choices=["sim", "camera", "capture"], default="sim")
     parser.add_argument("--list-cameras", action="store_true", help="list Picamera2 indices and exit")
     parser.add_argument("--camera", type=int, default=0, help="index from --list-cameras (default 0)")
     parser.add_argument("--scene", choices=KINDS, default="clear")
@@ -154,6 +211,12 @@ def main():
     parser.add_argument("--imgsz", type=int, default=320)
     parser.add_argument("--events", type=Path, default=Path("events"))
     parser.add_argument("--preview", type=Path, help="latest annotated .jpg for optional viewer")
+    parser.add_argument("--exposure-us", type=int, help="fixed exposure time in microseconds")
+    parser.add_argument("--gain", type=float, help="fixed analogue gain (with --exposure-us)")
+    parser.add_argument("--awb-gains", help="fixed white balance red,blue gains e.g. 1.8,1.5")
+    parser.add_argument("--out", type=Path, default=Path("captures"), help="capture mode folder")
+    parser.add_argument("--interval", type=float, default=0.5, help="capture mode seconds")
+    parser.add_argument("--count", type=int, default=0, help="capture mode photos, 0 = until Ctrl+C")
     args = parser.parse_args()
     if args.list_cameras:
         for index, device in enumerate(camera_devices()):
@@ -163,6 +226,13 @@ def main():
         parser.error("camera index must be nonnegative")
     if not math.isfinite(args.fps) or not 0 < args.fps <= 60:
         parser.error("fps must be in (0,60]")
+    if args.exposure_us is not None and not 50 <= args.exposure_us <= 200000:
+        parser.error("exposure must be 50..200000 us")
+    if not math.isfinite(args.interval) or args.interval < 0:
+        parser.error("interval must be >= 0")
+    if args.mode == "capture":
+        capture_dataset(args)
+        return
     # Hold a local-only singleton guard so two publishers cannot interleave frames.
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as guard:
         guard.bind(("127.0.0.1", 43772))
