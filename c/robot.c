@@ -20,6 +20,16 @@ static int applied_speed, applied_trim, preset, sim_mm = 1000, near_mm = 180, se
 static double sim_roll = 0;
 static int applied_light = 0;
 static bool light_ok = false;
+/* Continuous-rotation wheel servos: the sensor/servo thread drives a small sequence.
+   HOME  : all four contract slowly long enough to reach the mechanical end (same reference)
+   EXPAND: each wheel expands for its own measured time, then its signal is switched off
+   SETTLE: all signals off, short pause before driving is allowed
+   The servos are never left with a running pulse; any disarm (STOP or fault) aborts the
+   sequence, switches all servo signals off and marks the wheel diameter as unknown (0). */
+enum { WHEEL_IDLE, WHEEL_HOME, WHEEL_EXPAND, WHEEL_SETTLE };
+static const char *const wheel_phase_name[] = {"IDLE", "HOME", "EXPAND", "SETTLE"};
+static int wheel_phase = WHEEL_IDLE; /* guarded by actuator_mutex */
+static WheelTiming wheel_time = {300, {{200, 200, 200, 200}, {200, 200, 200, 200}}};
 static uint64_t loop_ms; /* last measured control period, guarded by actuator_mutex */
 static bool physical = false;
 /* IMU roll correction: trim = roll_gain * roll (percent per degree) outside the deadband.
@@ -59,8 +69,17 @@ static void next_tick(uint64_t *deadline, unsigned period) {
     }
     sleep_ms((unsigned)(*deadline - now));
 }
+static bool servos_off(void) {
+    bool ok = true;
+    for (int i = 0; i < 4; i++)
+        if (physical && !devices_servo(i, 0))
+            ok = false;
+    return ok;
+}
 THREAD_FN(sensors) {
     (void)unused;
+    int phase = WHEEL_IDLE, want = 0, dir[4] = {0};
+    uint64_t phase_start = 0;
     while (active()) {
         Sensor local = {0};
         local.stamp = now_ms();
@@ -72,14 +91,19 @@ THREAD_FN(sensors) {
         pthread_mutex_lock(&sensor_mutex);
         sensor = local;
         pthread_mutex_unlock(&sensor_mutex);
+
         pthread_mutex_lock(&actuator_mutex);
-        int want = target.wheel;
-        bool change = want && want != preset && still && now_ms() - motor_feedback < 150 &&
-                      now_ms() - target.stamp < 100 && !target.speed && servo_ok && drive_ok;
-        if (change)
+        uint64_t now = now_ms();
+        int request = target.wheel;
+        bool start = phase == WHEEL_IDLE && request && request != preset && still &&
+                     now - motor_feedback < 150 && now - target.stamp < 100 && !target.speed &&
+                     servo_ok && drive_ok;
+        bool abort = phase != WHEEL_IDLE && phase != WHEEL_SETTLE && !target.armed;
+        if (start)
             settle_until = UINT64_MAX;
         int light = target.light, light_now = applied_light;
         pthread_mutex_unlock(&actuator_mutex);
+
         if (light != light_now) {
             bool lit = !physical || devices_light(light);
             pthread_mutex_lock(&actuator_mutex);
@@ -87,18 +111,74 @@ THREAD_FN(sensors) {
             light_ok = lit;
             pthread_mutex_unlock(&actuator_mutex);
         }
-        if (change) {
-            bool ok = !physical || devices_wheel(want);
-            pthread_mutex_lock(&actuator_mutex);
-            if (ok)
-                preset = want;
-            else
-                servo_ok = false;
-            settle_until = now_ms() + settle_ms;
-            pthread_mutex_unlock(&actuator_mutex);
+
+        /* Servo I/O happens here, outside every mutex. */
+        bool ok = true;
+        int next = phase;
+        if (abort) {
+            ok = servos_off();
+            for (int i = 0; i < 4; i++)
+                dir[i] = 0;
+            next = WHEEL_IDLE;
+        } else if (start) {
+            want = request;
+            for (int i = 0; i < 4 && ok; i++) {
+                dir[i] = -1;
+                ok = !physical || devices_servo(i, -1);
+            }
+            next = WHEEL_HOME;
+            phase_start = now_ms();
+        } else if (phase == WHEEL_HOME && now_ms() - phase_start >= (uint64_t)wheel_time.home_ms) {
+            /* Reached the contracted end on every wheel: same reference for all four. */
+            ok = servos_off();
+            for (int i = 0; i < 4 && ok; i++) {
+                dir[i] = wheel_time.expand_ms[want == 250][i] > 0 ? 1 : 0;
+                if (dir[i])
+                    ok = !physical || devices_servo(i, 1);
+            }
+            next = WHEEL_EXPAND;
+            phase_start = now_ms();
+        } else if (phase == WHEEL_EXPAND) {
+            bool running = false;
+            uint64_t elapsed = now_ms() - phase_start;
+            for (int i = 0; i < 4; i++) {
+                if (dir[i] && elapsed >= (uint64_t)wheel_time.expand_ms[want == 250][i]) {
+                    if (physical && !devices_servo(i, 0))
+                        ok = false;
+                    dir[i] = 0;
+                }
+                running = running || dir[i];
+            }
+            if (!running)
+                next = WHEEL_SETTLE;
         }
-        sleep_ms(40);
+        if (!ok) {
+            servos_off();
+            for (int i = 0; i < 4; i++)
+                dir[i] = 0;
+            next = WHEEL_IDLE;
+        }
+
+        pthread_mutex_lock(&actuator_mutex);
+        if (!ok) {
+            servo_ok = false;
+            preset = 0;
+            settle_until = now_ms();
+        } else if (next == WHEEL_IDLE && phase != WHEEL_IDLE && phase != WHEEL_SETTLE) {
+            preset = 0; /* aborted or failed: diameter unknown until the next full sequence */
+            settle_until = now_ms();
+        } else if (next == WHEEL_SETTLE && phase == WHEEL_EXPAND) {
+            preset = want;
+            settle_until = now_ms() + settle_ms;
+        }
+        if (next == WHEEL_SETTLE && now_ms() >= settle_until)
+            next = WHEEL_IDLE;
+        phase = next;
+        wheel_phase = phase;
+        pthread_mutex_unlock(&actuator_mutex);
+        sleep_ms(phase == WHEEL_HOME || phase == WHEEL_EXPAND ? 10 : 40);
     }
+    servos_off();
     return 0;
 }
 THREAD_FN(motors) {
@@ -217,6 +297,7 @@ static void status(char *buf, size_t n, long seq) {
     pthread_mutex_lock(&actuator_mutex);
     Output t = target;
     int speed = applied_speed, trim = applied_trim, w = preset, light = applied_light;
+    const char *phase = wheel_phase_name[wheel_phase];
     bool lit = light_ok;
     uint64_t loop = loop_ms;
     Detection d = reported_ai;
@@ -225,10 +306,10 @@ static void status(char *buf, size_t n, long seq) {
     long long age = d.captured_ms && now >= d.captured_ms ? (long long)(now - d.captured_ms) : -1;
     snprintf(buf, n,
              "{\"seq\":%ld,\"reason\":\"%s\",\"armed\":%d,\"speed\":%d,\"requested_output\":%d,"
-             "\"trim\":%d,\"wheel\":%d,\"light\":%d,\"light_ok\":%d,\"mm\":%d,"
+             "\"trim\":%d,\"wheel\":%d,\"wheel_phase\":\"%s\",\"light\":%d,\"light_ok\":%d,\"mm\":%d,"
              "\"tilt_deg\":%.2f,\"roll_deg\":%.2f,\"sensor_ok\":%d,\"loop_ms\":%llu,"
              "\"ai_age_ms\":%lld,\"defect\":\"%s\",\"confidence\":%.3f,\"frame\":%llu}",
-             seq, t.reason, t.armed, speed, t.speed, trim, w, light, lit, s.mm, s.tilt, s.roll,
+             seq, t.reason, t.armed, speed, t.speed, trim, w, phase, light, lit, s.mm, s.tilt, s.roll,
              s.valid, (unsigned long long)loop, age,
              d.kind == CRACK     ? "crack"
              : d.kind == DEPOSIT ? "deposit"
@@ -416,7 +497,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "IPC busy/unavailable\n");
         return 1;
     }
-    if (physical && devices_open() != 0) {
+    if (physical && (devices_open() != 0 || !devices_timing(&wheel_time))) {
         fprintf(stderr, "Hardware/config check failed\n");
         devices_close();
         ipc_close();
@@ -465,6 +546,7 @@ int main(int argc, char **argv) {
 usage:
     fprintf(stderr, "robot [--sim|--hardware bind_IP station_IP port [stop_mm settle_ms]]\n"
                     "robot-hw --check-hardware\n"
+                    "settle_ms: pause after the wheel servos are switched off, before driving\n"
                     "env: PIPE_LOG_DIR, PIPE_ROLL_GAIN, PIPE_ROLL_DEADBAND, PIPE_TRIM_MAX\n");
     return 2;
 }

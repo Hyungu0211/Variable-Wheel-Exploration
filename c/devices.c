@@ -13,8 +13,13 @@ bool devices_sense(Sensor *s) {
     (void)s;
     return false;
 }
-bool devices_wheel(int preset) {
-    (void)preset;
+bool devices_servo(int channel, int dir) {
+    (void)channel;
+    (void)dir;
+    return false;
+}
+bool devices_timing(WheelTiming *t) {
+    (void)t;
     return false;
 }
 bool devices_drive(int percent, int trim) {
@@ -42,7 +47,9 @@ void devices_close(void) {
 #include <errno.h>
 #include <string.h>
 #include <limits.h>
-static int port = -1, pwm = -1, id[2], direction[2], pulse[2][4], limit;
+static int port = -1, pwm = -1, id[2], direction[2], limit;
+static int stop_us[4], expand_sign[4], servo_speed_us;
+static WheelTiming timing;
 static double distance_factor;
 static const char *axes[3], *distance_file;
 static const char *pca_bus;
@@ -155,13 +162,25 @@ int devices_open(void) {
     }
     if (id[0] == id[1])
         return -1;
-    for (int i = 0; i < 4; i++)
+    /* Continuous-rotation servos: pulse = speed, not position. Measure per servo:
+       the stop pulse (it differs between units), which sign expands, and the times. */
+    if (!number("WHEEL_SPEED_US", 50, 500, &servo_speed_us) ||
+        !number("WHEEL_HOME_MS", 1000, 30000, &timing.home_ms))
+        return -1;
+    for (int i = 0; i < 4; i++) {
+        char key[32];
+        snprintf(key, sizeof key, "WHEEL_STOP_US_CH%d", i);
+        if (!number(key, 1300, 1700, stop_us + i))
+            return -1;
+        snprintf(key, sizeof key, "WHEEL_DIR_CH%d", i);
+        if (!number(key, -1, 1, expand_sign + i) || !expand_sign[i])
+            return -1;
         for (int j = 0; j < 2; j++) {
-            char key[32];
-            snprintf(key, sizeof key, "WHEEL_%d_CH%d_US", j ? 250 : 200, i);
-            if (!number(key, 500, 2500, &pulse[j][i]))
+            snprintf(key, sizeof key, "WHEEL_%d_MS_CH%d", j ? 250 : 200, i);
+            if (!number(key, 0, 30000, &timing.expand_ms[j][i]))
                 return -1;
         }
+    }
     port = portHandler(serial_device);
     packetHandler();
     if (port < 0 || !openPort(port)) {
@@ -266,15 +285,21 @@ bool devices_light(int percent) {
         percent = 100;
     return sysfs_write(led_dir, "duty_cycle", led_period_ns / 100 * percent);
 }
-bool devices_wheel(int preset) {
-    if (preset != 200 && preset != 250)
+bool devices_timing(WheelTiming *t) {
+    if (!timing.home_ms)
         return false;
-    unsigned char b[17] = {0x06};
-    for (int i = 0; i < 4; i++) {
-        unsigned ticks = (unsigned)lround(pulse[preset == 250][i] * 4096.0 / 20000.0);
-        b[3 + 4 * i] = (unsigned char)ticks;
-        b[4 + 4 * i] = (unsigned char)(ticks >> 8);
-    }
+    *t = timing;
+    return true;
+}
+bool devices_servo(int channel, int dir) {
+    if (pwm < 0 || channel < 0 || channel > 3 || dir < -1 || dir > 1)
+        return false;
+    if (!dir) /* LEDn_OFF_H bit 4: full off, no pulse at all (the worm holds the diameter) */
+        return write_reg(0x09 + 4 * channel, 0x10);
+    int us = stop_us[channel] + dir * expand_sign[channel] * servo_speed_us;
+    unsigned ticks = (unsigned)lround(us * 4096.0 / 20000.0);
+    unsigned char b[5] = {(unsigned char)(0x06 + 4 * channel), 0, 0, (unsigned char)ticks,
+                          (unsigned char)(ticks >> 8)};
     return write(pwm, b, sizeof b) == (ssize_t)sizeof b;
 }
 void devices_close(void) {
