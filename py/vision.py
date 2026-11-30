@@ -11,7 +11,10 @@ from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-KINDS = ("clear", "crack", "deposit", "foreign")
+# Order matches the C enum in c/ipc.h. rust was appended so older values keep their meaning.
+KINDS = ("clear", "crack", "deposit", "foreign", "rust")
+# Which detection the controller gets when several are in one frame: stop classes first.
+PRIORITY = {"crack": 3, "foreign": 2, "rust": 1, "deposit": 1}
 CONF = 0.60
 
 
@@ -63,8 +66,14 @@ def simulation(pub, args):
 
 def check_names(names, mapping):
     ids = {int(i): mapping.get(str(label), str(label)) for i, label in names.items()}
-    if not {"crack", "deposit", "foreign"} <= set(ids.values()):
-        raise ValueError(f"Model needs crack/deposit/foreign labels or --labels mapping: {names}")
+    found = set(ids.values())
+    if not {"crack", "foreign"} <= found:
+        raise ValueError(f"Model needs crack and foreign labels (stop classes) or a --labels "
+                         f"mapping: {names}")
+    for label in ("deposit", "rust"):
+        if label not in found:
+            print(f"warning: model has no '{label}' label; it will never be reported",
+                  file=sys.stderr)
     return ids
 
 
@@ -168,7 +177,7 @@ def detect_camera(pub, args):
                 if label in KINDS[1:]:
                     score = float(box.conf.item())
                     coords = box.xyxyn[0].tolist()
-                    candidates.append((label == "crack", score, KINDS.index(label), coords))
+                    candidates.append((PRIORITY[label], score, KINDS.index(label), coords))
             if candidates:
                 _, score, kind, coords = max(candidates, key=lambda c: (c[0], c[1]))
             else:

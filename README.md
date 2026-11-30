@@ -50,7 +50,7 @@ python tests\integration.py
 5. `light 60`은 LED 밝기를 60%로 바꾼다. 주행 명령과 독립이다. 모의 실행에서는 `simroll 10`으로 롤 각도를 흉내 낼 수 있다 (롤 보정은 `PIPE_ROLL_GAIN`을 줄 때만 동작).
 6. 지상국을 `quit`로 종료한다. 다른 두 프로그램은 Ctrl+C로 종료한다.
 
-**결함 장면을 바꾸는 시연** — 텍스트 파일 `scene.txt`를 만들고 `clear` 한 단어를 넣는다. 터미널 2에서 `python3 py/vision.py --scene-file scene.txt --fps 2`를 실행한다. 주행 중 파일 내용을 `foreign`, `deposit`, `crack` 중 하나로 바꾸면 첫 검출에서 감속하고 같은 종류가 두 프레임 연속 확인되면 정지한다. `clear`로 바꾼 다음 지상국에서 `arm`을 입력하면 재개할 수 있다. Windows에서는 파일을 UTF-8로 저장하고 `python`을 사용한다.
+**결함 장면을 바꾸는 시연** — 텍스트 파일 `scene.txt`를 만들고 `clear` 한 단어를 넣는다. 터미널 2에서 `python3 py/vision.py --scene-file scene.txt --fps 2`를 실행한다. 주행 중 파일 내용을 `crack`, `foreign`, `deposit`, `rust` 중 하나로 바꾼다. `crack`(균열)·`foreign`(이물질)은 첫 검출에서 감속하고 같은 종류가 두 프레임 연속 확인되면 정지한다. `deposit`(침전물)·`rust`(녹·결절)는 보이는 동안 감속만 하고 정지하지 않는다. 정지 후에는 `clear`로 바꾸고 `arm`을 입력하거나, 결함이 보이는 채로 `pass`를 입력해 천천히 지나갈 수 있다. Windows에서는 파일을 UTF-8로 저장하고 `python`을 사용한다.
 
 ## 2. 코드에서 Mutex 찾기
 
@@ -108,16 +108,18 @@ python3 py/report.py logs
 | 센서값 무효 또는 측정 후 300 ms 초과 | SENSOR_STALE, 정지 |
 | 전방 거리가 설정한 기준 이하 | OBSTACLE, 정지 |
 | AI 프레임이 없거나 촬영 시작 후 1,500 ms 초과 | AI_STALE, 정지 |
-| 신뢰도 0.60 이상 결함 1프레임 | 요청 출력의 50%로 감속 |
-| 같은 종류의 결함이 서로 다른 연속 프레임 2개에서 검출 | 균열은 CRACK, 퇴적물·이물질은 BLOCKAGE로 정지 |
+| 신뢰도 0.60 이상 결함 1프레임 (4종 모두) | 요청 출력의 50%로 감속 |
+| 균열·이물질이 서로 다른 연속 프레임 2개에서 검출 | 균열은 CRACK, 이물질은 BLOCKAGE로 정지 |
+| 침전물·녹이 계속 검출 | 감속만 유지 (정지하지 않음). 검출 장면은 `vision.py`가 사진과 `events.jsonl`로 기록 |
+| 정지 후 `pass` 입력 (정지 상태, 결함이 보여도 됨) | 무장하고 `PIPE_PASS_MS`(기본 10초) 동안 균열·이물질로 정지하지 않음. 그동안 결함이 보이면 50% 감속, 상태 `PASS`. 시간이 끝났는데 아직 보이면 다시 정지 |
 | 두 모터가 200 ms 이상 정지 상태이고 휠 프리셋이 새로 요청됨 | 끝까지 수축 → 바퀴별 시간만큼 확장 → 서보 신호 끔, 정착 시간까지 주행 금지 |
 | 휠 조절 중 무장 해제(STOP 또는 정지 조건) | 서보 신호 즉시 끔, 휠 상태 0(직경 모름) |
 
-정지 후에는 원인을 해소하고 `arm`을 다시 입력해야 한다. 지상국의 `stop`도 잠금 정지를 요청한다. `drive 0`은 출력만 0으로 바꾼다. 지상국의 통신이 살아 있는 동안 마지막 속도 명령이 유지된다. 실물 구동에서는 `speed`가 방향을 포함한 **구동 출력 명령의 백분율**이다. AX-12A 휠 모드의 출력 제어 특성상 실제 RPM이나 차체 속도를 뜻하지 않는다.
+정지 후에는 원인을 해소하고 `arm`을 다시 입력해야 한다. `arm`은 균열·이물질이 화면에 보이는 동안 거부된다. 운용자가 영상으로 확인하고 지나가기로 했다면 `pass`를 쓴다. 침전물·녹만 보일 때는 `arm`이 받아들여진다. 거리 센서(OBSTACLE)·통신·센서 정지는 `pass` 중에도 그대로 동작한다. 지상국의 `stop`도 잠금 정지를 요청한다. `drive 0`은 출력만 0으로 바꾼다. 지상국의 통신이 살아 있는 동안 마지막 속도 명령이 유지된다. 실물 구동에서는 `speed`가 방향을 포함한 **구동 출력 명령의 백분율**이다. AX-12A 휠 모드의 출력 제어 특성상 실제 RPM이나 차체 속도를 뜻하지 않는다.
 
 ## 4. 카메라와 실제 결함 모델 연결
 
-1. PC의 학습 환경에서 `python -m pip install ultralytics`로 학습 도구를 준비한다. 정상 장면과 3개 결함 클래스를 촬영하고 YOLO 라벨을 작성한다. 촬영 시퀀스 단위로 학습·검증 데이터를 나눈다.
+1. PC의 학습 환경에서 `python -m pip install ultralytics`로 학습 도구를 준비한다. 정상 장면과 4개 결함 클래스(균열·침전물·이물질·녹)를 촬영하고 YOLO 라벨을 작성한다. 촬영 시퀀스 단위로 학습·검증 데이터를 나눈다.
 2. `dataset.example.yaml`의 경로를 실제 데이터 폴더로 고친다. 각 `images/train`, `images/val` 이미지에 대응하는 YOLO 라벨은 `labels/train`, `labels/val`에 둔다. 학습용 사진·가중치는 패키지에 포함하지 않았다.
 3. `python py/train_export.py dataset.example.yaml --epochs 50 --imgsz 320`으로 학습과 변환을 실행한다. 출력된 NCNN 디렉터리 전체를 Pi로 복사한다.
 4. Raspberry Pi OS에서 Camera Module 3를 활성화하고 `rpicam-hello --list-cameras`로 장치를 확인한다. Pi의 Python 가상환경은 시스템의 Picamera2를 읽을 수 있어야 한다. 아래는 준비 예다.
@@ -146,7 +148,7 @@ python py/vision.py --mode camera --model ./best_ncnn_model --exposure-us 8000 -
 
 위 수치는 예시다. 시험관에서 LED 밝기를 정한 뒤 정한다.
 
-학습 모델 클래스 이름은 `crack`, `deposit`, `foreign`을 사용한다. 이름이 다르면 예를 들어 `{"균열":"crack","퇴적물":"deposit","이물질":"foreign"}`를 JSON 파일로 저장한 뒤 `--labels labels.json`으로 전달한다. 모델이 여러 물체를 검출하면 제어기에는 균열을 우선해 한 건을 보내고 저장 영상에는 전체 검출을 표시한다.
+학습 모델 클래스 이름은 `crack`, `deposit`, `foreign`, `rust`를 사용한다. 이름이 다르면 예를 들어 `{"균열":"crack","침전물":"deposit","이물질":"foreign","녹":"rust"}`를 JSON 파일로 저장한 뒤 `--labels labels.json`으로 전달한다. 정지 클래스인 `crack`, `foreign`이 없는 모델은 시작을 거부하고, `deposit`, `rust`가 없으면 경고만 출력한다. 모델이 여러 물체를 검출하면 제어기에는 균열 → 이물질 → 녹·침전물 순으로 우선해 한 건을 보내고(같은 순위면 신뢰도 순) 저장 영상에는 전체 검출을 표시한다.
 
 ## 5. 실제 로봇 연결
 

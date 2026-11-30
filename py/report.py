@@ -1,7 +1,8 @@
 """Summarise the controller CSV logs written when PIPE_LOG_DIR is set.
 
-Prints the measured control period (target 20 ms) and, for each stop reason, the time from
-the confirming camera frame to the zero command sent to the motors.
+Prints the measured control period (target 20 ms), for each stop reason the time from
+the confirming camera frame to the zero command sent to the motors, and how many times each
+defect class slowed the robot down (deposit and rust only slow it; they never stop it).
 """
 import argparse
 import csv
@@ -9,6 +10,8 @@ import statistics
 import sys
 from collections import defaultdict
 from pathlib import Path
+
+KINDS = ("clear", "crack", "deposit", "foreign", "rust")  # same order as c/ipc.h
 
 
 def pct(values, p):
@@ -44,6 +47,18 @@ def main():
         print(f"  periods over {args.target * 1.25:.0f} ms: {late} ({100 * late / len(periods):.1f}%)")
     ages = [int(r["ai_age_ms"]) for r in rows if int(r["ai_age_ms"]) >= 0]
     describe("AI result age seen by control", ages)
+
+    episodes, prev = defaultdict(int), None
+    for r in rows:
+        slow = r["reason"] in ("SLOW", "PASS")
+        kind = int(r["ai_kind"]) if slow else None
+        if slow and kind != prev:
+            episodes[KINDS[kind] if 0 <= kind < len(KINDS) else str(kind)] += 1
+        prev = kind
+    if episodes:
+        print("slow-downs by defect: " + ", ".join(f"{k} {v}" for k, v in sorted(episodes.items())))
+    else:
+        print("slow-downs by defect: none")
 
     by_reason = defaultdict(list)
     with stops.open(newline="", encoding="utf-8") as f:

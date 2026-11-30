@@ -36,6 +36,7 @@ static bool physical = false;
    Default 0 = disabled; the sign and size must be found by driving in the test pipe. */
 static double roll_gain = 0, roll_deadband = 2.0;
 static int trim_max = 20;
+static uint64_t pass_ms = 0; /* PIPE_PASS_MS, 0 = policy default */
 /* Optional CSV logs for the final measurements (PIPE_LOG_DIR). Each file has one writer thread
    and is written outside every mutex. */
 static FILE *control_log, *stop_log;
@@ -245,7 +246,7 @@ static int roll_trim(const Sensor *s, int speed) {
 THREAD_FN(control) {
     (void)unused;
     Detection ai = {0};
-    Policy state = {0};
+    Policy state = {.pass_ms = pass_ms};
     uint64_t tick = now_ms(), previous = 0;
     unsigned rows = 0;
     while (active()) {
@@ -314,6 +315,7 @@ static void status(char *buf, size_t n, long seq) {
              d.kind == CRACK     ? "crack"
              : d.kind == DEPOSIT ? "deposit"
              : d.kind == FOREIGN ? "foreign"
+             : d.kind == RUST    ? "rust"
                                  : "clear",
              isfinite(d.confidence) ? d.confidence : 0.0, (unsigned long long)d.frame);
 }
@@ -368,6 +370,10 @@ THREAD_FN(network) {
                 command.wheel = 0;
             } else if (!strcmp(op, "ARM") && !value) {
                 command.arm++;
+                command.speed = 0;
+                command.wheel = 0;
+            } else if (!strcmp(op, "PASS") && !value) {
+                command.pass++;
                 command.speed = 0;
                 command.wheel = 0;
             } else if (!strcmp(op, "DRIVE") && value >= -100 && value <= 100) {
@@ -441,7 +447,14 @@ int main(int argc, char **argv) {
         return 1;
 #endif
     const char *gain = getenv("PIPE_ROLL_GAIN"), *band = getenv("PIPE_ROLL_DEADBAND"),
-               *tmax = getenv("PIPE_TRIM_MAX"), *logdir = getenv("PIPE_LOG_DIR");
+               *tmax = getenv("PIPE_TRIM_MAX"), *logdir = getenv("PIPE_LOG_DIR"),
+               *passtxt = getenv("PIPE_PASS_MS");
+    if (passtxt && *passtxt) {
+        long v;
+        if (!parse_int(passtxt, 1000, 60000, &v))
+            goto usage;
+        pass_ms = (uint64_t)v;
+    }
     if (gain && *gain) {
         char *end;
         roll_gain = strtod(gain, &end);
@@ -547,6 +560,6 @@ usage:
     fprintf(stderr, "robot [--sim|--hardware bind_IP station_IP port [stop_mm settle_ms]]\n"
                     "robot-hw --check-hardware\n"
                     "settle_ms: pause after the wheel servos are switched off, before driving\n"
-                    "env: PIPE_LOG_DIR, PIPE_ROLL_GAIN, PIPE_ROLL_DEADBAND, PIPE_TRIM_MAX\n");
+                    "env: PIPE_LOG_DIR, PIPE_ROLL_GAIN, PIPE_ROLL_DEADBAND, PIPE_TRIM_MAX, PIPE_PASS_MS\n");
     return 2;
 }

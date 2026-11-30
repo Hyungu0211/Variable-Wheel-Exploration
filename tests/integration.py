@@ -18,7 +18,8 @@ import tempfile
 exe = ROOT / "build" / ("robot.exe" if os.name == "nt" else "robot")
 port = 43779
 logdir = Path(tempfile.mkdtemp(prefix="pipebot_log_"))
-env = dict(os.environ, PIPE_LOG_DIR=str(logdir), PIPE_ROLL_GAIN="1.0", PIPE_TRIM_MAX="20")
+env = dict(os.environ, PIPE_LOG_DIR=str(logdir), PIPE_ROLL_GAIN="1.0", PIPE_TRIM_MAX="20",
+           PIPE_PASS_MS="1500")
 proc = subprocess.Popen([str(exe), "--sim", "127.0.0.1", "127.0.0.1", str(port), "180", "450"],
                         env=env)
 link = Link("127.0.0.1", port)
@@ -92,8 +93,32 @@ try:
     expect(lambda s:s["speed"]==-30,"reverse")
     ai_kind=1
     expect(lambda s:s["reason"]=="CRACK" and s["speed"]==0,"crack stop")
+    time.sleep(.26)
+    link.send("ARM")
+    time.sleep(.3)
+    assert not link.send()["armed"], "ARM must be refused while a crack is in view"
+    print("PASS arm refused while crack is visible")
+    link.send("PASS")
+    expect(lambda s:s["armed"],"PASS re-arms with the crack in view")
+    link.send("DRIVE",40)
+    expect(lambda s:s["reason"]=="PASS" and s["speed"]==20,"crack passed at half output")
+    expect(lambda s:s["reason"]=="CRACK" and s["speed"]==0,
+           "stops again when the PASS window ends with the crack still in view",timeout=3.5)
     ai_kind=0
     rearm()
+    link.send("DRIVE",40)
+    expect(lambda s:s["speed"]==40,"drive before slow-only defects")
+    for kind,name in ((4,"rust"),(2,"deposit")):
+        ai_kind=kind
+        expect(lambda s:s["reason"]=="SLOW" and s["speed"]==20 and s["defect"]==name,f"{name} slows")
+        for _ in range(12):  # ~0.6 s of frames, heartbeat kept under the 500 ms timeout
+            time.sleep(.05)
+            state=link.send()
+            assert state["armed"] and state["reason"]=="SLOW" and state["speed"]==20,state
+        print("PASS",name,"never stops")
+    link.send("STOP")
+    rearm()  # ARM is accepted while only a slow-only defect (deposit) is in view
+    ai_kind=0
     link.send("DRIVE",40)
     expect(lambda s:s["speed"]==40,"drive before wheel adjustment")
     link.send("WHEEL",250)
@@ -130,7 +155,7 @@ try:
     # Verify the separate user-facing simulator can publish while our producer is stopped.
     auto_ai=False
     time.sleep(.12)
-    demo=subprocess.Popen([sys.executable,str(ROOT/"py"/"vision.py"),"--scene","deposit","--fps","8"])
+    demo=subprocess.Popen([sys.executable,str(ROOT/"py"/"vision.py"),"--scene","foreign","--fps","8"])
     try:
         expect(lambda s:s["reason"]=="BLOCKAGE" and not s["armed"],"standalone Python AI -> C IPC")
     finally:
