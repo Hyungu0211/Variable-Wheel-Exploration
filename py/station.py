@@ -39,7 +39,8 @@ def main():
                 pass
 
     th = threading.Thread(target=heartbeat, daemon=True)
-    print("arm | drive -100..100 | stop | wheel 200/250 | status | simdist mm | quit")
+    print("arm | pass | drive -100..100 | stop | wheel 200/250 | light 0..100 | status | "
+          "simdist mm | simroll deg | quit")
     try:
         link.send("STOP")
         th.start()
@@ -51,9 +52,9 @@ def main():
             if op == "QUIT":
                 break
             try:
-                if op in ("ARM", "STOP", "STATUS") and len(parts)==1:
+                if op in ("ARM", "PASS", "STOP", "STATUS") and len(parts)==1:
                     print(link.send("PING" if op=="STATUS" else op))
-                elif op in ("DRIVE", "WHEEL", "SIMDIST") and len(parts)==2:
+                elif op in ("DRIVE", "WHEEL", "LIGHT", "SIMDIST", "SIMROLL") and len(parts)==2:
                     print(link.send(op, int(parts[1])))
                 else:
                     print("Unknown command")

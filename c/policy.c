@@ -1,17 +1,23 @@
 #include "policy.h"
 #include <math.h>
+#define PASS_MS_DEFAULT 10000
+/* Defects that stop the robot once confirmed by two frames. The others only slow it down
+   and are recorded by the vision process (saved image + events.jsonl). */
+static bool halts(int kind) { return kind == CRACK || kind == FOREIGN; }
 static bool fresh(uint64_t now, uint64_t stamp, uint64_t age) {
     return stamp && stamp <= now && now - stamp <= age;
 }
 Output decide(Policy *p, uint64_t now, const Detection *ai, Sensor s, Command cmd, bool drive_ok,
               bool still, bool physical, int near_mm) {
-    Output out = {0, 0, false, "DISARMED", now};
+    Output out = {.reason = "DISARMED", .stamp = now};
     bool arm_event = cmd.arm != p->arm_seen;
     bool stop_event = cmd.stop != p->stop_seen;
+    bool pass_event = cmd.pass != p->pass_seen;
     p->arm_seen = cmd.arm;
     p->stop_seen = cmd.stop;
+    p->pass_seen = cmd.pass;
     bool ai_ok = ai->frame && fresh(now, ai->captured_ms, 1500) && ai->kind >= CLEAR &&
-                 ai->kind <= FOREIGN && isfinite(ai->confidence) && ai->confidence >= 0 &&
+                 ai->kind <= RUST && isfinite(ai->confidence) && ai->confidence >= 0 &&
                  ai->confidence <= 1 && (!physical || ai->simulated == 0);
     int kind = ai_ok && ai->confidence >= 0.60f ? ai->kind : CLEAR;
     if (!ai_ok) {
@@ -26,6 +32,14 @@ Output decide(Policy *p, uint64_t now, const Detection *ai, Sensor s, Command cm
         p->last_capture = ai->captured_ms;
         p->last_kind = kind;
     }
+    /* PASS: accepted only while stopped, like ARM, but a stop defect may stay in view. */
+    bool pass_ok = pass_event && !p->armed && !stop_event && cmd.speed == 0 && !cmd.wheel &&
+                   still && ai_ok;
+    if (pass_ok)
+        p->pass_until = now + (p->pass_ms ? p->pass_ms : PASS_MS_DEFAULT);
+    bool passing = p->pass_until && now < p->pass_until;
+    if (!passing)
+        p->pass_until = 0;
     const char *fault = NULL;
     if (stop_event)
         fault = "STOP";
@@ -39,14 +53,15 @@ Output decide(Policy *p, uint64_t now, const Detection *ai, Sensor s, Command cm
         fault = "OBSTACLE";
     else if (!ai_ok)
         fault = "AI_STALE";
-    else if (p->streak >= 2)
+    else if (p->streak >= 2 && halts(kind) && !passing)
         fault = kind == CRACK ? "CRACK" : "BLOCKAGE";
     if (fault) {
         p->armed = false;
+        p->pass_until = 0;
         out.reason = fault;
         return out;
     }
-    if (arm_event && cmd.speed == 0 && !cmd.wheel && still && kind == CLEAR)
+    if ((arm_event && cmd.speed == 0 && !cmd.wheel && still && !halts(kind)) || pass_ok)
         p->armed = true;
     out.armed = p->armed;
     if (!p->armed)
@@ -59,7 +74,7 @@ Output decide(Policy *p, uint64_t now, const Detection *ai, Sensor s, Command cm
     out.speed = cmd.speed;
     if (kind != CLEAR) {
         out.speed = cmd.speed / 2;
-        out.reason = "SLOW";
+        out.reason = passing && halts(kind) ? "PASS" : "SLOW";
     } else
         out.reason = cmd.speed ? "DRIVE" : "READY";
     return out;

@@ -1,0 +1,10 @@
+# Build outputs (rebuild with make or build_windows.cmd)
+build/
+__pycache__/
+*.pyc
+# Local hardware settings and run outputs
+hardware.env
+events/
+preview/
+captures/
+logs/
