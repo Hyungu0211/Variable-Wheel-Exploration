@@ -8,3 +8,8 @@ events/
 preview/
 captures/
 logs/
+# Training data and runs (download or regenerate; do not commit)
+datasets/*/
+merged*/
+runs/
+*.pt

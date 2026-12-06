@@ -20,19 +20,24 @@ port = 43779
 logdir = Path(tempfile.mkdtemp(prefix="pipebot_log_"))
 env = dict(os.environ, PIPE_LOG_DIR=str(logdir), PIPE_ROLL_GAIN="1.0", PIPE_TRIM_MAX="20",
            PIPE_PASS_MS="1500")
+bad = subprocess.run([str(exe), "--sim", "127.0.0.1", "127.0.0.1", str(port), "180", "450"],
+                     env=dict(os.environ, PIPE_AI_CONF="1.5"), capture_output=True, timeout=5)
+assert bad.returncode != 0, "PIPE_AI_CONF outside 0.05..0.95 must be refused"
+print("PASS invalid PIPE_AI_CONF refused")
 proc = subprocess.Popen([str(exe), "--sim", "127.0.0.1", "127.0.0.1", str(port), "180", "450"],
                         env=env)
 link = Link("127.0.0.1", port)
 pub = Publisher()
 ai_stop = Event()
 ai_kind = 0
+ai_conf = .95
 auto_ai = True
 
 
 def produce():
     while not ai_stop.is_set():
         if auto_ai:
-            pub.send(pub.lib.ipc_clock_ms(), ai_kind, .95 if ai_kind else 0)
+            pub.send(pub.lib.ipc_clock_ms(), ai_kind, ai_conf if ai_kind else 0)
         ai_stop.wait(.08)
 
 
@@ -108,6 +113,13 @@ try:
     rearm()
     link.send("DRIVE",40)
     expect(lambda s:s["speed"]==40,"drive before slow-only defects")
+    ai_conf,ai_kind=.30,1  # below the default PIPE_AI_CONF 0.35: treated as clear
+    for _ in range(8):
+        time.sleep(.05)
+        state=link.send()
+        assert state["armed"] and state["speed"]==40 and state["reason"]=="DRIVE",state
+    print("PASS detection below PIPE_AI_CONF is ignored")
+    ai_conf,ai_kind=.40,0
     for kind,name in ((4,"rust"),(2,"deposit")):
         ai_kind=kind
         expect(lambda s:s["reason"]=="SLOW" and s["speed"]==20 and s["defect"]==name,f"{name} slows")

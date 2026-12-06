@@ -15,7 +15,11 @@ ROOT = Path(__file__).resolve().parents[1]
 KINDS = ("clear", "crack", "deposit", "foreign", "rust")
 # Which detection the controller gets when several are in one frame: stop classes first.
 PRIORITY = {"crack": 3, "foreign": 2, "rust": 1, "deposit": 1}
-CONF = 0.60
+# Detection threshold, shared with the controller through PIPE_AI_CONF (same default as policy.c).
+try:
+    CONF = float(os.environ.get("PIPE_AI_CONF") or 0.35)
+except ValueError:
+    sys.exit("PIPE_AI_CONF must be a number such as 0.35")
 
 
 class Detection(C.Structure):
@@ -170,7 +174,7 @@ def detect_camera(pub, args):
             # a conservative timestamp on the same monotonic clock used by C.
             stamp = pub.lib.ipc_clock_ms()
             frame = cam.capture_array()
-            result = model.predict(frame, imgsz=args.imgsz, conf=CONF, verbose=False)[0]
+            result = model.predict(frame, imgsz=args.imgsz, conf=args.conf, verbose=False)[0]
             candidates = []
             for box in result.boxes:
                 label = names[int(box.cls.item())]
@@ -218,6 +222,9 @@ def main():
     parser.add_argument("--model", type=Path)
     parser.add_argument("--labels", type=Path)
     parser.add_argument("--imgsz", type=int, default=320)
+    parser.add_argument("--conf", type=float, default=CONF,
+                        help="detection threshold (default PIPE_AI_CONF or 0.35); keep it equal "
+                             "to the controller's PIPE_AI_CONF")
     parser.add_argument("--events", type=Path, default=Path("events"))
     parser.add_argument("--preview", type=Path, help="latest annotated .jpg for optional viewer")
     parser.add_argument("--exposure-us", type=int, help="fixed exposure time in microseconds")
@@ -235,6 +242,8 @@ def main():
         parser.error("camera index must be nonnegative")
     if not math.isfinite(args.fps) or not 0 < args.fps <= 60:
         parser.error("fps must be in (0,60]")
+    if not 0.05 <= args.conf <= 0.95:
+        parser.error("--conf must be in [0.05, 0.95]")
     if args.exposure_us is not None and not 50 <= args.exposure_us <= 200000:
         parser.error("exposure must be 50..200000 us")
     if not math.isfinite(args.interval) or args.interval < 0:

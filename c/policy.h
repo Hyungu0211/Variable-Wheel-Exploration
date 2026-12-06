@@ -22,6 +22,7 @@ typedef struct {
     uint64_t last_frame, last_capture, arm_seen, stop_seen, pass_seen;
     uint64_t pass_until; /* stop defects only slow the robot until this time */
     uint64_t pass_ms;    /* length of the PASS window; 0 = default */
+    float min_conf;      /* detections below this confidence count as clear; 0 = default */
 } Policy;
 Output decide(Policy *p, uint64_t now, const Detection *ai, Sensor sensor, Command cmd,
               bool drive_ok, bool still, bool physical, int near_mm);

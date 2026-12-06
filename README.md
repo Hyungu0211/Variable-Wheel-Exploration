@@ -108,7 +108,7 @@ python3 py/report.py logs
 | 센서값 무효 또는 측정 후 300 ms 초과 | SENSOR_STALE, 정지 |
 | 전방 거리가 설정한 기준 이하 | OBSTACLE, 정지 |
 | AI 프레임이 없거나 촬영 시작 후 1,500 ms 초과 | AI_STALE, 정지 |
-| 신뢰도 0.60 이상 결함 1프레임 (4종 모두) | 요청 출력의 50%로 감속 |
+| 신뢰도 `PIPE_AI_CONF`(기본 0.35) 이상 결함 1프레임 (4종 모두) | 요청 출력의 50%로 감속 |
 | 균열·이물질이 서로 다른 연속 프레임 2개에서 검출 | 균열은 CRACK, 이물질은 BLOCKAGE로 정지 |
 | 침전물·녹이 계속 검출 | 감속만 유지 (정지하지 않음). 검출 장면은 `vision.py`가 사진과 `events.jsonl`로 기록 |
 | 정지 후 `pass` 입력 (정지 상태, 결함이 보여도 됨) | 무장하고 `PIPE_PASS_MS`(기본 10초) 동안 균열·이물질로 정지하지 않음. 그동안 결함이 보이면 50% 감속, 상태 `PASS`. 시간이 끝났는데 아직 보이면 다시 정지 |
@@ -147,6 +147,21 @@ python py/vision.py --mode camera --model ./best_ncnn_model --exposure-us 8000 -
 ~~~
 
 위 수치는 예시다. 시험관에서 LED 밝기를 정한 뒤 정한다.
+
+### 공개 데이터로 만든 1차 모델 (`models/pipe_v1_ncnn_model`)
+
+저장소에 바로 쓸 수 있는 1차 모델을 넣어 두었다. 덕트 촬영 데이터를 더해 다시 학습하기 전까지 시험용으로 쓴다.
+
+~~~sh
+python py/vision.py --mode camera --model models/pipe_v1_ncnn_model --preview ./preview/latest.jpg
+~~~
+
+- **데이터:** [Sewer Defects](https://universe.roboflow.com/sewage-defect-detection-s68df/sewer-defects-u8zwz) v1 (Sewage Defect Detection, Roboflow Universe, **CC BY 4.0**). 하수관 내부 CCTV 사진 978장. 데이터는 저장소에 넣지 않고 출처만 적는다.
+- **클래스 변환:** `datasets/class_map.sewer_defects.json` (Crack→crack, Debris→deposit, Obstacle→foreign). Buckling·Hole·Joint offset·Utility intrusion은 제외. 녹(rust) 학습 데이터는 아직 없다.
+- **합치기:** `python py/merge_datasets.py <압축 푼 폴더> --map datasets/class_map.sewer_defects.json --out merged` → 사진 636장(학습 502 / 검증 68 / 테스트 66). 덕트 촬영 사진(`vision.py --mode capture` 파일 이름)은 촬영 세션 단위로 나뉜다.
+- **학습:** yolo11n, imgsz 320, 80 epoch (가장 좋은 지점 58 epoch). 검증 mAP50 0.62, 정밀도 0.65, 재현율 0.57.
+- **신뢰도 기준:** F1이 가장 높은 지점이 신뢰도 약 0.35여서 `PIPE_AI_CONF` 기본값을 0.35로 둔다. 0.60에서는 검증 세트 균열의 약 20%만 잡혔다. `vision.py`와 C 제어기가 같은 `PIPE_AI_CONF`를 읽는다. 덕트에서 오탐·미탐을 보며 조정한다.
+- **한계:** 하수관(콘크리트·도관) 사진으로 학습했으므로 GI 덕트에서는 정확도가 떨어질 수 있다. 덕트 안 촬영 데이터를 더해 `--base`에 1차 `best.pt`를 주고 다시 학습한다.
 
 학습 모델 클래스 이름은 `crack`, `deposit`, `foreign`, `rust`를 사용한다. 이름이 다르면 예를 들어 `{"균열":"crack","침전물":"deposit","이물질":"foreign","녹":"rust"}`를 JSON 파일로 저장한 뒤 `--labels labels.json`으로 전달한다. 정지 클래스인 `crack`, `foreign`이 없는 모델은 시작을 거부하고, `deposit`, `rust`가 없으면 경고만 출력한다. 모델이 여러 물체를 검출하면 제어기에는 균열 → 이물질 → 녹·침전물 순으로 우선해 한 건을 보내고(같은 순위면 신뢰도 순) 저장 영상에는 전체 검출을 표시한다.
 

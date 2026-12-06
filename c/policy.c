@@ -1,6 +1,9 @@
 #include "policy.h"
 #include <math.h>
 #define PASS_MS_DEFAULT 10000
+/* Default detection threshold. The first model (yolo11n, ~600 public sewer images) has its
+   best F1 near 0.35; 0.60 missed most cracks. Two confirming frames still guard stops. */
+#define MIN_CONF_DEFAULT 0.35f
 /* Defects that stop the robot once confirmed by two frames. The others only slow it down
    and are recorded by the vision process (saved image + events.jsonl). */
 static bool halts(int kind) { return kind == CRACK || kind == FOREIGN; }
@@ -19,7 +22,8 @@ Output decide(Policy *p, uint64_t now, const Detection *ai, Sensor s, Command cm
     bool ai_ok = ai->frame && fresh(now, ai->captured_ms, 1500) && ai->kind >= CLEAR &&
                  ai->kind <= RUST && isfinite(ai->confidence) && ai->confidence >= 0 &&
                  ai->confidence <= 1 && (!physical || ai->simulated == 0);
-    int kind = ai_ok && ai->confidence >= 0.60f ? ai->kind : CLEAR;
+    float min_conf = p->min_conf > 0 ? p->min_conf : MIN_CONF_DEFAULT;
+    int kind = ai_ok && ai->confidence >= min_conf ? ai->kind : CLEAR;
     if (!ai_ok) {
         p->streak = 0;
         p->last_kind = CLEAR;

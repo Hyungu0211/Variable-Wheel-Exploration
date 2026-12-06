@@ -37,6 +37,7 @@ static bool physical = false;
 static double roll_gain = 0, roll_deadband = 2.0;
 static int trim_max = 20;
 static uint64_t pass_ms = 0; /* PIPE_PASS_MS, 0 = policy default */
+static float ai_conf = 0;    /* PIPE_AI_CONF, 0 = policy default */
 /* Optional CSV logs for the final measurements (PIPE_LOG_DIR). Each file has one writer thread
    and is written outside every mutex. */
 static FILE *control_log, *stop_log;
@@ -246,7 +247,7 @@ static int roll_trim(const Sensor *s, int speed) {
 THREAD_FN(control) {
     (void)unused;
     Detection ai = {0};
-    Policy state = {.pass_ms = pass_ms};
+    Policy state = {.pass_ms = pass_ms, .min_conf = ai_conf};
     uint64_t tick = now_ms(), previous = 0;
     unsigned rows = 0;
     while (active()) {
@@ -448,7 +449,14 @@ int main(int argc, char **argv) {
 #endif
     const char *gain = getenv("PIPE_ROLL_GAIN"), *band = getenv("PIPE_ROLL_DEADBAND"),
                *tmax = getenv("PIPE_TRIM_MAX"), *logdir = getenv("PIPE_LOG_DIR"),
-               *passtxt = getenv("PIPE_PASS_MS");
+               *passtxt = getenv("PIPE_PASS_MS"), *conftxt = getenv("PIPE_AI_CONF");
+    if (conftxt && *conftxt) {
+        char *end;
+        double v = strtod(conftxt, &end);
+        if (*end || !isfinite(v) || v < 0.05 || v > 0.95)
+            goto usage;
+        ai_conf = (float)v;
+    }
     if (passtxt && *passtxt) {
         long v;
         if (!parse_int(passtxt, 1000, 60000, &v))
@@ -560,6 +568,6 @@ usage:
     fprintf(stderr, "robot [--sim|--hardware bind_IP station_IP port [stop_mm settle_ms]]\n"
                     "robot-hw --check-hardware\n"
                     "settle_ms: pause after the wheel servos are switched off, before driving\n"
-                    "env: PIPE_LOG_DIR, PIPE_ROLL_GAIN, PIPE_ROLL_DEADBAND, PIPE_TRIM_MAX, PIPE_PASS_MS\n");
+                    "env: PIPE_LOG_DIR, PIPE_ROLL_GAIN, PIPE_ROLL_DEADBAND, PIPE_TRIM_MAX, PIPE_PASS_MS, PIPE_AI_CONF\n");
     return 2;
 }
