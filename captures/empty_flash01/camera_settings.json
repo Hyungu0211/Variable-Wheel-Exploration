@@ -1,0 +1,11 @@
+{
+ "size": [
+  640,
+  480
+ ],
+ "controls": {
+  "AeEnable": false,
+  "ExposureTime": 15000,
+  "AnalogueGain": 2.0
+ }
+}

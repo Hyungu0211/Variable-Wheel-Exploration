@@ -66,6 +66,30 @@ def check_names(names, mapping):
     return ids
 
 
+def camera_controls(args):
+    """Build Picamera2 controls shared by inspection and training capture."""
+    controls = {}
+    if args.exposure_us is not None:
+        if not 50 <= args.exposure_us <= 200000:
+            raise ValueError("exposure must be 50..200000 us")
+        controls.update(AeEnable=False, ExposureTime=args.exposure_us,
+                        AnalogueGain=args.gain if args.gain is not None else 1.0)
+    if args.gain is not None:
+        if args.exposure_us is None:
+            raise ValueError("--gain requires --exposure-us")
+        if not math.isfinite(args.gain) or args.gain < 1:
+            raise ValueError("gain must be finite and at least 1.0")
+    if args.awb_gains is not None:
+        try:
+            gains = tuple(float(value) for value in args.awb_gains.split(","))
+        except ValueError:
+            raise ValueError("--awb-gains must be two positive numbers: red,blue") from None
+        if len(gains) != 2 or any(not math.isfinite(value) or value <= 0 for value in gains):
+            raise ValueError("--awb-gains must be two positive numbers: red,blue")
+        controls.update(AwbEnable=False, ColourGains=gains)
+    return controls
+
+
 def camera_devices():
     from picamera2 import Picamera2
 
@@ -97,7 +121,8 @@ def detect_camera(pub, args):
     start = time.monotonic()
     try:
         cam.configure(cam.create_video_configuration(main={"size": (640, 480), "format": "RGB888"},
-                                                    buffer_count=3, queue=False))
+                                                    buffer_count=3, queue=False,
+                                                    controls=camera_controls(args)))
         cam.start()
         while True:
             # Capture the first fresh frame from this request. Use call-start as
@@ -146,6 +171,9 @@ def main():
     parser.add_argument("--mode", choices=["sim", "camera"], default="sim")
     parser.add_argument("--list-cameras", action="store_true", help="list Picamera2 indices and exit")
     parser.add_argument("--camera", type=int, default=0, help="index from --list-cameras (default 0)")
+    parser.add_argument("--exposure-us", type=int, help="fixed exposure, 50..200000 us")
+    parser.add_argument("--gain", type=float, help="fixed analogue gain (with --exposure-us; default 1.0)")
+    parser.add_argument("--awb-gains", help="fixed white balance red,blue, e.g. 1.8,1.5")
     parser.add_argument("--scene", choices=KINDS, default="clear")
     parser.add_argument("--scene-file", type=Path)
     parser.add_argument("--fps", type=float, default=4)
@@ -163,6 +191,10 @@ def main():
         parser.error("camera index must be nonnegative")
     if not math.isfinite(args.fps) or not 0 < args.fps <= 60:
         parser.error("fps must be in (0,60]")
+    try:
+        camera_controls(args)
+    except ValueError as exc:
+        parser.error(str(exc))
     # Hold a local-only singleton guard so two publishers cannot interleave frames.
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as guard:
         guard.bind(("127.0.0.1", 43772))
