@@ -1,0 +1,30 @@
+# Build artifacts & compiled binaries
+build/
+*.o
+*.so
+*.dll
+*.exe
+
+# Python cache & virtual environments
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+.venv-pipebot/
+
+# Raw captured images & training datasets (large files)
+captures/
+events/
+preview/
+yolo_data/raw/
+yolo_data/work/
+yolo_data/dataset/
+*.cache
+
+# Local machine settings & backups
+hardware.env
+*.bak
+*_backup.py
+yolo11n.pt
+.DS_Store
+Thumbs.db

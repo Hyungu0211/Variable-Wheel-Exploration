@@ -1,0 +1,59 @@
+{
+  "run_name": "pipe_721_416",
+  "imgsz": 416,
+  "epochs_req": 45,
+  "train_sec": 620.2,
+  "best_pt": "c:\\Users\\qsxdr\\capstone_robot\\yolo_data\\runs\\pipe_721_416\\weights\\best.pt",
+  "val": {
+    "mAP50": 0.8536,
+    "mAP50_95": 0.3313,
+    "precision": 0.8264,
+    "recall": 0.8405,
+    "speed_ms": {
+      "preprocess": 0.18,
+      "inference": 14.53,
+      "loss": 0.0,
+      "postprocess": 0.45
+    },
+    "per_class": {
+      "tape": {
+        "AP50": 0.9585,
+        "AP50_95": 0.457
+      },
+      "bolt": {
+        "AP50": 0.9008,
+        "AP50_95": 0.2761
+      },
+      "hole": {
+        "AP50": 0.7015,
+        "AP50_95": 0.261
+      }
+    }
+  },
+  "test": {
+    "mAP50": 0.8453,
+    "mAP50_95": 0.3588,
+    "precision": 0.8358,
+    "recall": 0.7968,
+    "speed_ms": {
+      "preprocess": 0.21,
+      "inference": 16.62,
+      "loss": 0.0,
+      "postprocess": 0.46
+    },
+    "per_class": {
+      "tape": {
+        "AP50": 1.0,
+        "AP50_95": 0.5542
+      },
+      "bolt": {
+        "AP50": 0.6716,
+        "AP50_95": 0.2294
+      },
+      "hole": {
+        "AP50": 0.8644,
+        "AP50_95": 0.2927
+      }
+    }
+  }
+}
