@@ -15,7 +15,7 @@ Python이 Raspberry Pi 5에서 카메라 영상의 배관 결함(`tape`·`bolt`�
   </tr>
   <tr>
     <td align="center" valign="middle">
-      <img width="450" alt="배관 탐사 로봇 외관" src="https://github.com/user-attachments/assets/d1384af2-224b-43a6-958d-fe7fcd2a415c" />
+      <img width="450" alt="배관 탐사 로봇 외관" src="https://github.com/user-attachments/assets/de7c12c7-ba29-423b-aae4-a25279a1aa5e" />
     </td>
     <td align="center" valign="middle">
       <img width="300" alt="배관 탐사 로봇 내부 구조" src="https://github.com/user-attachments/assets/cd72ab56-6551-457d-b0bc-fa9dccdb1c92" />
