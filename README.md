@@ -6,10 +6,23 @@ Python이 Raspberry Pi 5에서 카메라 영상의 배관 결함(`tape`·`bolt`�
 - **실기 검증 환경**: Raspberry Pi 5 (Raspberry Pi OS 64-bit), IMX708 Camera Module 3, Dynamixel AX-12+ × 2, PCA9685 + MG90S × 2, VL53L1X ToF (`0x29`), IMU (`0x68`), φ200~250 가변 2륜 차체.
 
 ---
-### 배관 탐사 로봇 분해 사진
-<p align="center">
-  <img width="450" height="600" alt="배관 탐사 로봇 분해 사진" src="https://github.com/user-attachments/assets/cd72ab56-6551-457d-b0bc-fa9dccdb1c92" />
-</p>
+### 배관 탐사 로봇 외관 및 내부 구조
+
+<table align="center">
+  <tr>
+    <th align="center">완성품 외관</th>
+    <th align="center">분해 후 내부 구조</th>
+  </tr>
+  <tr>
+    <td align="center" valign="middle">
+      <img width="450" alt="배관 탐사 로봇 외관" src="https://github.com/user-attachments/assets/447b256a-dc60-4f50-9e3a-4a5739991042" />
+    </td>
+    <td align="center" valign="middle">
+      <img width="300" alt="배관 탐사 로봇 내부 구조" src="https://github.com/user-attachments/assets/cd72ab56-6551-457d-b0bc-fa9dccdb1c92" />
+    </td>
+  </tr>
+</table>
+
 
 ### Pi 4와 Pi 5의 차이
 
