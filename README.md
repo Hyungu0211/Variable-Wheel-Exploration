@@ -1,5 +1,5 @@
 # 가변 휠 배관 탐사 로봇
-# https://github.com/Hyungu0211/Variable-Wheel-Exploration
+### https://github.com/Hyungu0211/Variable-Wheel-Exploration
 **임베디드시스템 4조** · Raspberry Pi 5 · C11 · Python · YOLO11n · NCNN
 
 배관 안에서 좌우 바퀴의 지름을 조절하고, 웹 브라우저로 로봇을 조종하면서 테이프·볼트·구멍을 찾는 탐사 로봇이다. Raspberry Pi 5가 영상을 직접 분석해 검출 위치와 신뢰도를 표시하며, 조종자가 화면과 전방 거리를 보고 감속하거나 정지한다.
