@@ -7,7 +7,7 @@
 
 배관 안에서 좌우 바퀴의 지름을 조절하고, 웹 브라우저로 로봇을 조종하면서 테이프·볼트·구멍을 찾는 탐사 로봇이다. Raspberry Pi 5가 영상을 직접 분석해 검출 위치와 신뢰도를 표시하며, 조종자가 화면과 전방 거리를 보고 감속하거나 정지한다.
 
-[시연 영상](https://youtu.be/X8ky1LQB1y4) · [시스템 구성](#system) · [AI 성능](#ai) · [제어 구조](#control) · [빌드 및 실행 방법](#setup) · [저장소 구조](#files) · [개발 기록](#lessons) · [팀원](#team)
+[시연 영상](https://youtu.be/OrM0ynfftKY) · [시스템 구성](#system) · [AI 성능](#ai) · [제어 구조](#control) · [빌드 및 실행 방법](#setup) · [저장소 구조](#files) · [개발 기록](#lessons) · [팀원](#team)
 
 | 설계 범위 | 주요 주행 시험 | 객체 검출 성능 | 장시간 운용 설정 |
 |---|---|---|---|
@@ -30,16 +30,16 @@
 
 ## 시연 영상
 
-[![가변 휠 조절부터 배관 내부 탐지까지 시연 영상 보기](docs/demo_scenes.jpg)](https://youtu.be/X8ky1LQB1y4)
+[![가변 휠 조절부터 배관 내부 탐지까지 시연 영상 보기](docs/demo_scenes.jpg)](https://youtu.be/OrM0ynfftKY)
 
-[YouTube에서 보기](https://youtu.be/X8ky1LQB1y4) · [원본 MP4](demo/demo.mp4)
+[YouTube에서 보기](https://youtu.be/OrM0ynfftKY) · [원본 MP4](demo/demo.mp4)
 
 | 시작 | 시연 내용 | 재생 속도 |
 |---|---|---|
-| [00:00](https://youtu.be/X8ky1LQB1y4?t=0) | 좌우 바퀴살 확장과 수축 | 2배속 |
-| [00:17](https://youtu.be/X8ky1LQB1y4?t=17) | 차동 구동과 제자리 방향 전환 | 1.5배속 |
-| [00:24](https://youtu.be/X8ky1LQB1y4?t=24) | 내경 200 mm 배관에서 전후진하며 ToF 거리 확인 | 2배속 |
-| [00:46](https://youtu.be/X8ky1LQB1y4?t=46) | 웹 화면에서 볼트·구멍·테이프 검출 결과 확인 | 1.5배속 |
+| [00:00](https://youtu.be/OrM0ynfftKY?t=0) | 좌우 바퀴살 확장과 수축 | 2배속 |
+| [00:17](https://youtu.be/OrM0ynfftKY?t=17) | 차동 구동과 제자리 방향 전환 | 1.5배속 |
+| [00:24](https://youtu.be/OrM0ynfftKY?t=24) | 내경 200 mm 배관에서 전후진하며 ToF 거리 확인 | 2배속 |
+| [00:46](https://youtu.be/OrM0ynfftKY?t=46) | 웹 화면에서 볼트·구멍·테이프 검출 결과 확인 | 1.5배속 |
 
 ## 1. 주요 기능
 
