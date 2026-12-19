@@ -302,7 +302,8 @@ python3 -u py/web_teleop.py 8080
 
 ## 6. 데모 소개
 
-- 데모 영상 (1분 16초, 15.4 MB, 저장소 `demo/demo.mp4`): https://github.com/Hyungu0211/Variable-Wheel-Exploration/blob/main/demo/demo.mp4
+- 데모 영상 (YouTube, 1분 16초): https://youtu.be/X8ky1LQB1y4
+- 원본 영상 파일 (저장소 `demo/demo.mp4`, 15.4 MB): https://github.com/Hyungu0211/Variable-Wheel-Exploration/blob/main/demo/demo.mp4
 
 ![데모 시연 주요 장면](docs/demo_scenes.jpg)
 
