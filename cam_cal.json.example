@@ -1,0 +1,9 @@
+{
+  "t_ext_L": 14.35,
+  "t_ret_L": 12.60,
+  "t_ext_R": 16.16,
+  "t_ret_R": 17.50,
+  "pos_L": 0.0,
+  "pos_R": 0.0,
+  "imu_balance": true
+}
